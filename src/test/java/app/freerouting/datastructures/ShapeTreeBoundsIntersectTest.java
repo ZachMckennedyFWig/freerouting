@@ -55,7 +55,7 @@ class ShapeTreeBoundsIntersectTest {
   }
 
   @Test
-  void octagonQueriesFindTheSameLeavesAsABruteForceScan() {
+  void octagonQueriesFindSameLeavesAsBruteForceScan() {
     Random random = new Random(1234);
     MinAreaTree tree = new MinAreaTree(FortyfiveDegreeBoundingDirections.INSTANCE);
     List<TestStorable> stored = new ArrayList<>();

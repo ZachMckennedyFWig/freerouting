@@ -93,8 +93,10 @@ should be used up before starting that project.
 
 ## Changes in this build
 
-Every change keeps the routing result **byte-identical**: the same `.ses` file (SHA-256) as the
-unchanged build, on every benchmark board, at every thread count tested.
+There are two groups of changes. The first group keeps the routing result **byte-identical**: the
+same `.ses` file (SHA-256) as the unchanged build, on every benchmark board, at every thread count
+tested. The second group changes results on purpose (see
+[Optimizer: every improvement of a pass](#optimizer-every-improvement-of-a-pass)).
 
 | Change | Where | Effect |
 |---|---|---|
@@ -159,6 +161,75 @@ Freerouting job was running at the same time, so the absolute times carry some n
 
 The last row shows why the MCP server's parallel best-of-N attempts, which here are identical
 deterministic runs, slow every attempt down.
+
+## Optimizer: every improvement of a pass
+
+The optimizer evaluates every candidate item of a pass in parallel, each on its own copy of the
+board, and applied only the single best one. On the benchmark boards a pass finds 10–160 improving
+candidates, so almost all of that parallel work was discarded, and each further pass re-evaluated
+the same items to find one more.
+
+Now a pass applies every improving candidate, best first. Each candidate's evaluation records what
+it changed on its copy (a `BoardDiff`: the items removed, the traces and vias inserted). The pass
+applies that change to the real board when the items it removes are still unchanged there. It then
+keeps it only if the board's via count, length and incomplete connections still improved, and the
+new items have no more clearance violations than on the copy; otherwise it undoes it. The best
+candidate is re-routed in place if its own change no longer applies, as the single winner always
+was. The others are then left out, because a second routing per candidate is what made the first
+version of this change slower on large boards.
+
+Because one such pass gets further than several single-winner passes did, the default optimizer
+pass count is now `1` (`--router.optimizer.max_passes=N` for more). The pass gives the same result
+for any optimizer thread count (identical `.ses` with 1 and 8 threads).
+
+Measured on the 14 boards of `scripts/perf/boards.txt`, 2 jobs at a time with 4 threads each:
+previous build with its defaults vs. this build with its defaults.
+
+| Board | Optimizer s (old → new) | Vias (old → new) | Trace mm (old → new) | Total s (old → new) |
+|---|---|---|---|---|
+| DAC2020_bm01 | 62.0 → 67.7 | 138 → 126 | 4731 → 4676 | 174.9 → 185.5 |
+| rgb-led-v2 | 1.2 → 1.0 | 3 → 3 | 791 → 791 | 5.8 → 5.6 |
+| SmartLaserMiniShield | 0.6 → 0.5 | 9 → 8 | 930 → 931 | 5.2 → 5.3 |
+| RASPmini | 2.7 → 1.2 | 3 → 4 | 1034 → 1017 | 6.9 → 5.8 |
+| bldc-gimbal | 5.8 → 2.0 | 29 → 23 | 724 → 711 | 10.9 → 7.3 |
+| two-shift-registers | 1.6 → 1.1 | 1 → 2 | 657 → 653 | 5.3 → 5.0 |
+| linklayer_contact | 6.3 → 1.8 | 18 → 19 | 728 → 732 | 10.6 → 6.9 |
+| stm32-lpc | 10.4 → 6.6 | 52 → 43 | 530 → 515 | 19.7 → 16.4 |
+| 1-Wire_Wing | 2.8 → 1.5 | 17 → 18 | 390 → 376 | 9.0 → 7.4 |
+| I2C_Servo | 2.8 → 3.1 | 38 → 28 | 900 → 894 | 8.8 → 9.1 |
+| AmpOne | 7.4 → 8.8 | 54 → 39 | 2059 → 2039 | 24.4 → 26.8 |
+| arduino-led-driver | 19.9 → 22.0 | 118 → 107 | 1904 → 1852 | 53.5 → 57.1 |
+| guitar_fret | 17.3 → 3.6 | 56 → 51 | 783 → 781 | 34.5 → 23.8 |
+| Curryboard | 19.6 → 20.7 | 124 → 119 | 1929 → 1921 | 70.5 → 72.2 |
+
+All 14 boards stay at 0 unrouted connections and 0 clearance violations. Over the set: 11% fewer
+vias, total time unchanged (1.01×, geometric mean 1.12× faster). The optimizer stage is 2–5×
+faster on most small and medium boards. On the large boards it takes about as long as before, for
+a better result.
+
+## Tried and not kept
+
+**Speculative parallel autorouting** (on the local branch `experiment/speculative-routing`). Worker
+threads route the next connections of a pass on private copies of the board, recording each
+route's changes. The main thread applies a route when it still fits the real board: the items it
+removes are unchanged, the connection starts from the same connected set, there are no new
+clearance violations, and the route still connects. Conflicting connections are re-queued; the
+rest are routed normally. The scheme is deterministic and safe, and quality was equal or slightly
+better. But on real boards 40–60% of routes conflict with the routes accepted before them, and
+the slowest connections dominate each pass (the 10 slowest are 52–69% of a pass on `top.dsn`), so
+every round waits on them. Measured with 8 threads: `top.dsn` pass 1 took 77–99 s vs 58 s
+sequential, Curryboard 53 s vs 47.5 s, arduino-led-driver 50 s vs 28 s.
+
+**Skipping searches that cannot end differently.** A connection whose search failed without
+changing the board is not searched again while nothing changed in the area it explored. On
+`top.dsn` most failures are insert failures that leave partial copper and rip neighbours, so this
+applied to only 4–13 connections per pass: no measurable gain.
+
+**Where the time on a large board goes.** On `top.dsn` the maze search is 97% of autoroute time.
+The slowest connections are pins that are boxed in: the search explores most of the board before
+ripping a neighbour becomes the cheaper option. Later passes retry the same 15–20 hard connections,
+each ripping a neighbour that then needs re-routing. Fewer passes (`--router.autorouter.max_passes`)
+is the remaining lever, at some cost in completion.
 
 ## Reproducing
 

@@ -256,7 +256,9 @@ public class DefaultSettings implements SettingsSource {
     // Optimizer defaults
     settings.optimizer.enabled = true;
     settings.optimizer.algorithm = "freerouting-optimizer";
-    settings.optimizer.maxPasses = 100;
+    // One pass: every pass applies all candidates that still improve (BatchOptimizer multiple
+    // winners), so the first pass already gets further than several single-winner passes did.
+    settings.optimizer.maxPasses = 1;
     settings.optimizer.maxItems = Integer.MAX_VALUE;
     settings.optimizer.maxThreads = null;
     settings.optimizer.optimizationImprovementThreshold = null;

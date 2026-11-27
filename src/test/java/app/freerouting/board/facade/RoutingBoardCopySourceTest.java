@@ -30,9 +30,9 @@ class RoutingBoardCopySourceTest {
   }
 
   @Test
-  void copiesReadFromOneSourceEqualAFreshDeepCopy() throws Exception {
+  void copiesReadFromOneSourceEqualFreshDeepCopy() throws Exception {
     RoutingBoard board = loadBoard("Issue508-DAC2020_bm01.dsn");
-    String sourceHash = board.getHash();
+    final String sourceHash = board.getHash();
     RoutingBoard deepCopy = board.deepCopy();
     assertNotNull(deepCopy);
 

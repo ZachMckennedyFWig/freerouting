@@ -128,3 +128,12 @@ only a few connections each. For example, `top.dsn` went from 130 to 87 to 55 un
 1–3, then improved slowly. A lower `--router.autorouter.max_passes`, or
 `--router.autorouter.stagnation_pass_limit`, is the biggest remaining time lever. It trades away
 completion, so it is a product decision for the MCP server, not something this build changes.
+
+## 8. Optimizer passes
+
+The optimizer in this build applies every improvement a pass finds, not only the best one. It
+therefore defaults to a single pass (`router.optimizer.max_passes = 1`), which already removes
+about 11% of the vias on the benchmark boards in less time than the old multi-pass default. If
+the MCP server passes its own value, keep it at `1` for speed. Use `2`–`3` when routing quality
+matters more than time, which costs about one extra optimizer pass of time each. The optimizer
+uses `--router.optimizer.max_threads` threads and gives the same result for any thread count.

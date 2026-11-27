@@ -42,6 +42,7 @@ import app.freerouting.rules.BoardRules;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.ConcurrentModificationException;
@@ -49,6 +50,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -277,6 +279,30 @@ public class BasicBoard implements Serializable {
     pendingBox = pendingBox == null ? box : pendingBox.union(box);
     pendingFirstLayer = Math.min(pendingFirstLayer, firstLayer);
     pendingLastLayer = Math.max(pendingLastLayer, lastLayer);
+  }
+
+  /**
+   * The items changed since the last snapshot (see {@link #generateSnapshot}): {@code before}
+   * receives the pre-snapshot state of every item changed or removed since, {@code after} every
+   * item inserted or changed since. Returns false, adding nothing, when there is no snapshot.
+   */
+  public boolean changesSinceSnapshot(Collection<Item> before, Collection<Item> after) {
+    List<UndoableObjects.Storable> beforeObjects = new ArrayList<>();
+    List<UndoableObjects.Storable> afterObjects = new ArrayList<>();
+    if (!itemList.changesSinceSnapshot(beforeObjects, afterObjects)) {
+      return false;
+    }
+    for (UndoableObjects.Storable object : beforeObjects) {
+      if (object instanceof Item item) {
+        before.add(item);
+      }
+    }
+    for (UndoableObjects.Storable object : afterObjects) {
+      if (object instanceof Item item) {
+        after.add(item);
+      }
+    }
+    return true;
   }
 
   /** Notes a change whose place is not known: every cache is renewed at the next revision. */

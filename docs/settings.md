@@ -235,8 +235,10 @@ exports; matching the seed alone does not make those different router inputs ide
 Configures the optional route-optimization stage that runs after autorouting.
 
 - **`enabled`**: Whether to run the optimizer. Default is `true`.
-- **`max_passes`**: Maximum number of optimizer passes. Equivalent CLI flag:
-  `--router.optimizer.max_passes=<int>`.
+- **`max_passes`**: Maximum number of optimizer passes. Default is `1`: a pass applies every
+  candidate that still improves the board (not only the best one), so one pass already gets
+  further than several passes of the single-winner optimizer did. Raise it for more optimization
+  at more run time. Equivalent CLI flag: `--router.optimizer.max_passes=<int>`.
 - **`patience`**: Preset profile controlling optimizer termination sensitivity and candidate sweep
   completeness. Presets:
   - `balanced` (Default): Fast interactive optimization (`improvement_threshold = 2.50%`,

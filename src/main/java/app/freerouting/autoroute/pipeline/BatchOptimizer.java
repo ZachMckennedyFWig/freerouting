@@ -908,6 +908,8 @@ public final class BatchOptimizer extends NamedAlgorithm {
             });
 
     CandidateResult winningCandidate = null;
+    // Every candidate that improved on the baseline, for applying more than one per pass.
+    List<CandidateResult> improvingCandidates = new ArrayList<>();
     // A new candidate starts as soon as a thread is free, even while an older and slower
     // candidate is still running, so one slow candidate does not idle the other threads. The
     // results are still read in candidate order, so the winner and the early stop are the same.
@@ -1005,6 +1007,7 @@ public final class BatchOptimizer extends NamedAlgorithm {
 
             if (res.result.improved()) {
               consecutiveFailures = 0;
+              improvingCandidates.add(res);
               if (winningCandidate == null || res.result.improvedOver(winningCandidate.result)) {
                 winningCandidate = res;
               }
@@ -1045,6 +1048,25 @@ public final class BatchOptimizer extends NamedAlgorithm {
     }
 
     float routeImproved = 0.0f;
+
+    if (MULTIPLE_WINNERS && !stoppedOrTimedOut && !improvingCandidates.isEmpty()) {
+      int applied = applyImprovingCandidates(job, improvingCandidates, withPreferredDirections);
+      if (applied > 0) {
+        this.job.board = this.board;
+        this.minCumulativeTraceLength = this.board.getStatistics().traces.totalWeightedLength;
+        BoardStatistics boardStatisticsAfter = this.board.getStatistics();
+        this.fireBoardUpdatedEvent(boardStatisticsAfter, routerCounters, this.board);
+        routeImproved = (float) applied;
+        job.logInfo(
+            String.format(
+                Locale.US,
+                "Optimizer pass #%d applied %d of %d improving candidates.",
+                passNo,
+                applied,
+                improvingCandidates.size()));
+      }
+      winningCandidate = null; // applied above (or none still improved)
+    }
 
     if (!stoppedOrTimedOut && winningCandidate != null && winningCandidate.result.improved()) {
       winningCandidate =
@@ -1286,6 +1308,97 @@ public final class BatchOptimizer extends NamedAlgorithm {
     return replay;
   }
 
+  /**
+   * Whether a pass applies every candidate that improved (best first, each re-routed on the board
+   * with the ones before it and kept only if it still improves) instead of the best one only.
+   */
+  private static final boolean MULTIPLE_WINNERS =
+      Boolean.parseBoolean(System.getProperty("freerouting.optimizer.multiple_winners", "true"));
+
+  /**
+   * Applies the improving candidates of a pass one after another, best first, each on the board
+   * with the earlier ones applied (under an undo snapshot), kept if it still improves there and
+   * undone otherwise. A candidate's own result (its {@link BoardDiff}) is taken over when the items
+   * it removes are unchanged; the best candidate is re-routed in place when it is not, like the
+   * single winner of {@link #replayWinner}, the others are then left out. Returns how many were
+   * applied.
+   */
+  private int applyImprovingCandidates(
+      RoutingJob job, List<CandidateResult> candidates, boolean withPreferredDirections) {
+    List<CandidateResult> ordered = new ArrayList<>(candidates);
+    ordered.sort((a, b) -> a.result.compareTo(b.result));
+    RoutingBoard current = this.board;
+    int applied = 0;
+    for (CandidateResult candidate : ordered) {
+      if ((this.thread != null && this.thread.isStopRequested())
+          || (this.deadlineMs != null && System.currentTimeMillis() >= this.deadlineMs)) {
+        break;
+      }
+      Item item = current.getItem(candidate.result.itemId());
+      if (item == null) {
+        continue;
+      }
+      BoardStatistics.OptimizerMetrics metrics = BoardStatistics.OptimizerMetrics.of(current);
+      if (candidate.diff != null && candidate.diff.appliesTo(current)) {
+        // The candidate's own result, taken over: no second routing.
+        int incompleteBefore = calculateIncompleteCount(current);
+        current.generateSnapshot();
+        if (candidate.diff.applyTo(current)) {
+          BoardStatistics.OptimizerMetrics after = BoardStatistics.OptimizerMetrics.of(current);
+          ItemRouteResult taken =
+              new ItemRouteResult(
+                  item.getId(),
+                  metrics.viaCount(),
+                  after.viaCount(),
+                  metrics.totalWeightedLength(),
+                  after.totalWeightedLength(),
+                  incompleteBefore,
+                  calculateIncompleteCount(current));
+          if (taken.improved()) {
+            current.popSnapshot();
+            current.clearTransientAutorouteState();
+            applied++;
+            continue;
+          }
+        }
+        current.undo(null);
+        current.clearTransientAutorouteState();
+      }
+      if (candidate != ordered.get(0)) {
+        // Only the best candidate is routed again when its result no longer applies (as the single
+        // winner always was); the others would cost a full re-route each for a smaller gain.
+        continue;
+      }
+      RoutingJob replayJob = new RoutingJob();
+      replayJob.name = job.name;
+      replayJob.shortName = job.shortName;
+      replayJob.routerSettings = job.routerSettings.clone();
+      replayJob.thread = this.thread;
+      replayJob.board = current;
+      replayJob.timeoutAt = job.timeoutAt;
+      current.generateSnapshot();
+      ItemRouteResult result =
+          optRouteItemOnBoard(
+              replayJob,
+              current,
+              item,
+              metrics.totalWeightedLength(),
+              withPreferredDirections,
+              this.useIncreasedRipupCosts,
+              this.thread,
+              null,
+              metrics);
+      if (result.improved()) {
+        current.popSnapshot();
+        applied++;
+      } else {
+        current.undo(null);
+      }
+      current.clearTransientAutorouteState();
+    }
+    return applied;
+  }
+
   /** Functional factory for creating candidate evaluation tasks. */
   @FunctionalInterface
   public interface CandidateTaskFactory {
@@ -1334,6 +1447,9 @@ public final class BatchOptimizer extends NamedAlgorithm {
     final FloatPoint itemPosition;
     final long cpuUsedNanos;
     final long allocUsedBytes;
+
+    /** What an improving candidate changed on its copy of the board, or null. */
+    BoardDiff diff;
 
     CandidateResult(
         ItemRouteResult result,
@@ -1548,13 +1664,18 @@ public final class BatchOptimizer extends NamedAlgorithm {
           }
         }
 
+        final BoardDiff diff =
+            result.improved() && !keepBoard ? BoardDiff.capture(workerBoard) : null;
         boolean improved = result.improved() && keepBoard;
         workerBoardState.finish(improved);
         snapshotFinished = true;
         if (improved) {
           return new CandidateResult(result, workerBoard, position, cpuUsed, allocUsed);
         }
-        return new CandidateResult(result, null, position, cpuUsed, allocUsed);
+        CandidateResult candidateResult =
+            new CandidateResult(result, null, position, cpuUsed, allocUsed);
+        candidateResult.diff = diff;
+        return candidateResult;
       } finally {
         if (!snapshotFinished) {
           workerBoardState.finish(false);
