@@ -137,3 +137,16 @@ about 11% of the vias on the benchmark boards in less time than the old multi-pa
 the MCP server passes its own value, keep it at `1` for speed. Use `2`–`3` when routing quality
 matters more than time, which costs about one extra optimizer pass of time each. The optimizer
 uses `--router.optimizer.max_threads` threads and gives the same result for any thread count.
+
+## 9. Stopping early and seeing the violations
+
+- `-Dfreerouting.stop_file=<path>` (JVM option): when the file appears, the running job stops as if
+  its time budget had ended. Routing stops, the best board seen is kept, and the `.ses` and the
+  result JSON are still written (state `TIMED_OUT`). Use this to implement "cancel but keep the best
+  result" instead of killing the process.
+- `--router.result_json=<path>` now includes `clearance_violation_list`: up to 200 violations of
+  the final board, most severe first. Each has its category (`FIXED_ROUTE`, `PIN_TO_PIN`,
+  `POTENTIALLY_FIXABLE`, ...), layer, location in mm of the DSN frame (y up: negate y for KiCad),
+  expected and actual clearance, and the two items (type, reference.pin, nets, fixed). This tells you
+  which items make up the "N violations" count.
+- The JAR manifest's `Implementation-Version` is `2.6.1-fast.N` for builds of this fork.

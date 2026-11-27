@@ -50,6 +50,46 @@ public final class RoutingResultManifest {
   @SerializedName("board_statistics")
   public BoardStatistics boardStatistics;
 
+  /**
+   * The clearance violations of the final board, most severe first, at most {@link
+   * #MAX_LISTED_VIOLATIONS}: which items make up the violation count of the statistics.
+   */
+  @SerializedName("clearance_violation_list")
+  public java.util.List<ViolationEntry> clearanceViolationList;
+
+  /** The number of violations listed at most in {@link #clearanceViolationList}. */
+  public static final int MAX_LISTED_VIOLATIONS = 200;
+
+  /** One clearance violation, in millimetres of the design file's coordinate frame. */
+  public static class ViolationEntry {
+    @SerializedName("category")
+    public String category;
+
+    @SerializedName("layer")
+    public String layer;
+
+    @SerializedName("x_mm")
+    public double positionXmm;
+
+    @SerializedName("y_mm")
+    public double positionYmm;
+
+    @SerializedName("expected_clearance_mm")
+    public double expectedClearanceMm;
+
+    @SerializedName("actual_clearance_mm")
+    public double actualClearanceMm;
+
+    @SerializedName("hole_to_hole")
+    public boolean holeToHole;
+
+    @SerializedName("first")
+    public String first;
+
+    @SerializedName("second")
+    public String second;
+  }
+
   @SerializedName("bounds")
   public BoardStatisticsBounds bounds;
 
@@ -229,6 +269,7 @@ public final class RoutingResultManifest {
     manifest.cpuScore = cpuScore;
 
     if (job.board != null) {
+      manifest.clearanceViolationList = listViolations(job.board);
       manifest.boardStatistics = new BoardStatistics(job.board);
       manifest.bounds = manifest.boardStatistics.bounds;
       if (job.routerSettings != null && job.routerSettings.scoring != null) {
@@ -252,6 +293,67 @@ public final class RoutingResultManifest {
     }
 
     return manifest;
+  }
+
+  private static java.util.List<ViolationEntry> listViolations(
+      app.freerouting.board.facade.BasicBoard board) {
+    java.util.List<ViolationEntry> entries = new java.util.ArrayList<>();
+    try {
+      java.util.List<app.freerouting.drc.ClearanceViolation> violations =
+          new java.util.ArrayList<>(
+              new app.freerouting.drc.DesignRulesChecker(board, null).getAllClearanceViolations());
+      violations.sort(
+          java.util.Comparator.comparingDouble(v -> -(v.expectedClearance - v.actualClearance)));
+      double toMm =
+          app.freerouting.board.model.structure.Unit.scale(
+                  1.0, board.communication.unit, app.freerouting.board.model.structure.Unit.MM)
+              / (board.communication.resolution > 0 ? board.communication.resolution : 1);
+      for (app.freerouting.drc.ClearanceViolation v : violations) {
+        if (entries.size() >= MAX_LISTED_VIOLATIONS) {
+          break;
+        }
+        ViolationEntry e = new ViolationEntry();
+        e.category = v.getCategory().name();
+        e.layer =
+            v.layer >= 0 && v.layer < board.layerStructure.layers.length
+                ? board.layerStructure.layers[v.layer].name
+                : String.valueOf(v.layer);
+        app.freerouting.geometry.planar.FloatPoint c = v.shape.centreOfGravity();
+        e.positionXmm = c.x * toMm;
+        e.positionYmm = c.y * toMm;
+        e.expectedClearanceMm = v.expectedClearance * toMm;
+        e.actualClearanceMm = v.actualClearance * toMm;
+        e.holeToHole = v.holeToHole;
+        e.first = describe(board, v.firstItem);
+        e.second = describe(board, v.secondItem);
+        entries.add(e);
+      }
+    } catch (RuntimeException ex) {
+      app.freerouting.logger.FRLogger.warn("Could not list clearance violations: " + ex);
+    }
+    return entries;
+  }
+
+  private static String describe(
+      app.freerouting.board.facade.BasicBoard board, app.freerouting.board.model.items.Item item) {
+    if (item == null) {
+      return "?";
+    }
+    StringBuilder sb = new StringBuilder(item.getClass().getSimpleName());
+    if (item instanceof app.freerouting.board.model.items.Pin pin && item.getComponentId() > 0) {
+      sb.append(' ')
+          .append(board.components.get(item.getComponentId()).name)
+          .append('.')
+          .append(pin.name());
+    } else if (item.getComponentId() > 0) {
+      sb.append(' ').append(board.components.get(item.getComponentId()).name);
+    }
+    String nets = item.getAllNetNames();
+    if (nets != null && !nets.isBlank()) {
+      sb.append(" [").append(nets).append(']');
+    }
+    sb.append(item.isRoutable() ? "" : " (fixed)");
+    return sb.toString();
   }
 
   /** Writes the manifest as UTF-8 JSON to {@code targetPath}. */

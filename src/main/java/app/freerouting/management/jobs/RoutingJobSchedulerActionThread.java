@@ -19,6 +19,12 @@ import java.time.Instant;
 /** Runs a stoppable routing action on behalf of the job scheduler. */
 public class RoutingJobSchedulerActionThread extends StoppableThread {
 
+  /**
+   * A file whose appearance stops the running job like a timeout, so that a caller can stop a run
+   * early and still get the best result written ({@code -Dfreerouting.stop_file=<path>}).
+   */
+  private static final String STOP_FILE = System.getProperty("freerouting.stop_file");
+
   private static final long MAX_TIMEOUT = 24 * 60 * 60; // 24 hours
   private static final int GRACE_PERIOD = 30; // 30 seconds
   private final Object terminalStateLock = new Object();
@@ -73,6 +79,16 @@ public class RoutingJobSchedulerActionThread extends StoppableThread {
                       || job.state == RoutingJobState.STOPPING) {
                     // Get the CPU time and memory usage of the job thread
                     this.monitorCpuAndMemoryUsage(job);
+
+                    // A stop requested from outside (the stop file exists) ends the job like a
+                    // timeout: the routing stops, keeps the best board, and the output is written.
+                    if (STOP_FILE != null
+                        && java.nio.file.Files.exists(java.nio.file.Path.of(STOP_FILE))
+                        && (job.timeoutAt == null || Instant.now().isBefore(job.timeoutAt))) {
+                      job.logInfo(
+                          "Stop requested (" + STOP_FILE + "): finishing with the best result.");
+                      job.timeoutAt = Instant.now();
+                    }
 
                     // Check for timeout
                     if (job.timeoutAt != null && !Instant.now().isBefore(job.timeoutAt)) {
